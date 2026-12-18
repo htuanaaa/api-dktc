@@ -255,9 +255,45 @@ def get_exam_schedule(x_user_cookie: Optional[str] = Header(default=None)):
         "data": batches
     }
 
+@app.get("/api/grades", dependencies=[Depends(verify_api_key)])
+def get_grades(x_user_cookie: Optional[str] = Header(default=None)):
+    soup = fetch_school_page("https://sinhvien.ictu.edu.vn/TraCuuDiemSV/Index", x_user_cookie)
+    if soup is None:
+        return cookie_expired_response()
+
+    table = soup.find("table", id="ctl00_ContentCP_ctl00_gvDiem")
+    if not table:
+        return {"status": "success", "total": 0, "data": []}
+
+    grades = []
+    for row in table.find_all("tr"):
+        cols = row.find_all("td")
+        if len(cols) != 10:
+            continue
+        grades.append({
+            "stt": cols[0].get_text(strip=True),
+            "ky_hieu": cols[1].get_text(strip=True),
+            "ten_hp": cols[2].get_text(strip=True),
+            "tin_chi": cols[3].get_text(strip=True),
+            "diem_tx": cols[4].get_text(strip=True),
+            "diem_thi": cols[5].get_text(strip=True),
+            "tbchp": cols[6].get_text(strip=True),
+            "diem_so": cols[7].get_text(strip=True),
+            "diem_chu": cols[8].get_text(strip=True),
+            "ghi_chu": cols[9].get_text(strip=True)
+        })
+
+    return {
+        "status": "success",
+        "total": len(grades),
+        "data": grades
+    }
+
 @app.get("/ping")
 def ping():
     return {"status": "alive"}
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=6969)
+    # production: nhận request từ mọi địa chỉ; development: chỉ nhận từ máy local
+    host = "0.0.0.0" if is_production else "127.0.0.1"
+    uvicorn.run(app, host=host, port=6969)
