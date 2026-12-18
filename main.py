@@ -1,5 +1,7 @@
 import os
 import json
+import logging
+import secrets
 from typing import Optional
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Depends
@@ -10,6 +12,8 @@ from bs4 import BeautifulSoup
 import uvicorn
 
 load_dotenv()
+
+logger = logging.getLogger("api-dktc")
 
 ENV = os.getenv("ENV", "development").lower()
 is_production = (ENV == "production")
@@ -45,7 +49,7 @@ def load_cookie_from_storage() -> Optional[str]:
                     CACHED_COOKIE = data
                 return CACHED_COOKIE
         except Exception:
-            pass
+            logger.exception("Không đọc được %s", COOKIE_FILE)
     return None
 
 def save_cookie_to_storage(cookie_str: str):
@@ -55,7 +59,7 @@ def save_cookie_to_storage(cookie_str: str):
         with open(COOKIE_FILE, "w", encoding="utf-8") as f:
             json.dump({"cookie": cookie_str}, f, ensure_ascii=False, indent=2)
     except Exception:
-        pass
+        logger.exception("Không ghi được %s (cookie chỉ lưu trong RAM)", COOKIE_FILE)
 
 def clear_cached_cookie():
     global CACHED_COOKIE
@@ -64,13 +68,15 @@ def clear_cached_cookie():
         try:
             os.remove(COOKIE_FILE)
         except Exception:
-            pass
+            logger.exception("Không xóa được %s", COOKIE_FILE)
 
 def verify_api_key(x_api_key: Optional[str] = Header(default=None)):
-    if not x_api_key or x_api_key != API_KEY:
+    if not x_api_key or not secrets.compare_digest(
+        x_api_key.encode("utf-8"), API_KEY.encode("utf-8")
+    ):
         raise HTTPException(
             status_code=403,
-            detail="api key không hợp lệ"
+            detail="Api key không hợp lệ"
         )
 
 def resolve_cookie(user_cookie: Optional[str]) -> str:
@@ -103,6 +109,28 @@ def get_request_headers(cookie: str) -> dict:
         'cookie': cookie
     }
 
+def fetch_school_page(url: str, x_user_cookie: Optional[str]) -> Optional[BeautifulSoup]:
+    """Gọi trang của trường và trả về BeautifulSoup.
+    Trả None nếu cookie đã hết hạn (đã xử lý xóa cookie dùng chung)."""
+    headers = get_request_headers(resolve_cookie(x_user_cookie))
+    try:
+        response = requests.get(url, headers=headers, timeout=15)
+    except requests.exceptions.RequestException:
+        logger.exception("Lỗi kết nối tới %s", url)
+        raise HTTPException(status_code=500, detail="không thể kết nối đến máy chủ trường")
+
+    if "formLogin" in response.text:
+        if not x_user_cookie:
+            clear_cached_cookie()
+        return None
+    return BeautifulSoup(response.text, "html.parser")
+
+def cookie_expired_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=401,
+        content={"status": "error", "message": "cookie đã hết hạn..."}
+    )
+
 class SetCookieRequest(BaseModel):
     cookie: str
 
@@ -116,24 +144,10 @@ def set_cookie(payload: SetCookieRequest):
 
 @app.get("/api/schedule", dependencies=[Depends(verify_api_key)])
 def get_schedule(x_user_cookie: Optional[str] = Header(default=None)):
-    active_cookie = resolve_cookie(x_user_cookie)
-    headers = get_request_headers(active_cookie)
-    url = "https://sinhvien.ictu.edu.vn/TraCuuLichHoc/Index"
-    
-    try:
-        response = requests.get(url, headers=headers, timeout=15)
-    except requests.exceptions.RequestException:
-        raise HTTPException(status_code=500, detail="không thể kết nối đến máy chủ trường")
+    soup = fetch_school_page("https://sinhvien.ictu.edu.vn/TraCuuLichHoc/Index", x_user_cookie)
+    if soup is None:
+        return cookie_expired_response()
 
-    if "formLogin" in response.text:
-        if not x_user_cookie:
-            clear_cached_cookie()
-        return JSONResponse(
-            status_code=401,
-            content={"status": "error", "message": "cookie đã hết hạn..."}
-        )
-
-    soup = BeautifulSoup(response.text, "html.parser")
     schedule_list = []
     
     table = soup.find("table", class_="tkb-scroll")
@@ -182,24 +196,10 @@ def get_schedule(x_user_cookie: Optional[str] = Header(default=None)):
 
 @app.get("/api/exam-schedule", dependencies=[Depends(verify_api_key)])
 def get_exam_schedule(x_user_cookie: Optional[str] = Header(default=None)):
-    active_cookie = resolve_cookie(x_user_cookie)
-    headers = get_request_headers(active_cookie)
-    url = "https://sinhvien.ictu.edu.vn/TraCuuLichThi/Index"
-    
-    try:
-        response = requests.get(url, headers=headers, timeout=15)
-    except requests.exceptions.RequestException:
-        raise HTTPException(status_code=500, detail="không thể kết nối đến máy chủ trường")
+    soup = fetch_school_page("https://sinhvien.ictu.edu.vn/TraCuuLichThi/Index", x_user_cookie)
+    if soup is None:
+        return cookie_expired_response()
 
-    if "formLogin" in response.text:
-        if not x_user_cookie:
-            clear_cached_cookie()
-        return JSONResponse(
-            status_code=401,
-            content={"status": "error", "message": "cookie đã hết hạn..."}
-        )
-
-    soup = BeautifulSoup(response.text, "html.parser")
     accordion = soup.find("div", id="accordionDotThi")
     if not accordion:
         data_div = soup.find("div", id="daTa")
